@@ -2,7 +2,8 @@
 
 Orbit is a self-hosted server for your Eclipse devices on the local network,
 with a web dashboard for managing devices and Orbit users. Roaming user sync is
-experimental; settings backup and Marketplace sync are not yet available.
+experimental. Current Eclipse clients can restore encrypted user settings,
+media sign-ins, Home layouts and Marketplace installation recipes during onboarding.
 
 ## Run it
 
@@ -39,7 +40,7 @@ at port 7340.
 `ghcr.io/onishax/eclipse-orbit` in the GitHub Container Registry:
 
 - `latest`: every push to `main` (pushes that change only Markdown files are skipped)
-- `1.2.0`: a pushed `v1.2.0` tag
+- `0.1.2`: a pushed `v0.1.2` tag
 - `sha-<commit>`: every published build
 
 Pull requests build the image but don't publish it. New GHCR packages are
@@ -56,7 +57,13 @@ Then, on a NAS or any other machine, you need only `compose.yaml` with
 2. Scan the QR code with your phone, sign in to the dashboard, check that the
    code matches the TV, name the device, and choose **Add to Orbit**.
 3. The TV polls `POST /api/v1/pair/{code}/poll` with its secret. After approval,
-   it receives its device token once and finishes setup by itself.
+   it receives its device token once. During onboarding, choose **Restore all
+   Orbit users**, **Restore only assigned users**, or **Set up without restoring**.
+   All-user restore explicitly assigns the server's current users to this TV;
+   pairing alone still grants no user assignments. Enter the same backup
+   passphrase, code or PIN used on the source TV. For a new server, set and confirm
+   a passphrase instead. Securely remembering it on the TV is optional.
+   Restored users retain their PINs and profile colours and are selected through the user switcher.
 
 Pairing codes expire after 10 minutes by default (`ORBIT_PAIRING_TTL_SECONDS`).
 
@@ -78,6 +85,15 @@ and each linked user's sign-ins inside the passphrase-encrypted user profile.
 Orbit stores only the encrypted payload; it cannot read the Jellyfin tokens.
 Update all participating TVs before using this expanded profile format.
 Each TV installs its bundled Jellyfin plugin when synced connections exist.
+Eclipse TV 1.5.4 and newer also include Navidrome addresses and account credentials, plus
+Marketplace install recipes and user Home layouts. Onboarding reinstalls downloads
+using Marketplace validation, excludes compatibility packs, and skips hardware
+inputs that the receiving TV cannot bind. Device port mappings and USB grants
+never roam. Existing local users and other users' accounts are preserved.
+Retrying an interrupted restore does not duplicate imported users.
+Update and sync the source TV first: older vaults do not contain the new data.
+Third-party bundles installed before their source URLs were recorded need
+reinstalling from their pinned GitHub URLs before backup.
 On the TV's Orbit page, the left-footer **Refresh** action reloads server
 information and synchronizes linked users; it does not pair an unjoined TV.
 
@@ -109,6 +125,7 @@ Device requests send `Authorization: Bearer <token>`.
 | `GET /api/v1/me`, `GET /api/v1/devices`, `GET /api/v1/profiles` | Device, peer devices and Eclipse users |
 | `GET /api/v1/profile-vaults`, `PUT /api/v1/profile-vaults/{id}` | Passphrase-encrypted user profiles, including Jellyfin connections on supported TVs |
 | `GET /api/v1/assigned-profiles` | Assigned users and their encrypted profiles in one consistent response |
+| `POST /api/v1/assigned-profiles/all` | Explicit TV-side all-user restore opt-in; assigns all current users to the requesting TV and returns their encrypted profiles |
 | `PUT /api/v1/profiles/{id}` | Create and assign a user to the requesting device; retries with the same ID are idempotent |
 | `GET` / `PUT /api/v1/passphrase-verifier` | Read or initialize the encrypted, write-once shared-passphrase verifier |
 | `DELETE /api/v1/me` | Leave Orbit (removes this device and its backup) |
@@ -137,15 +154,16 @@ initialize one automatically. The verifier allows offline passphrase guessing
 if Orbit's data is exposed, so use a strong passphrase.
 The experimental Eclipse profile snapshot includes the user name, colour, PIN
 verifier and portable preferences. Device-specific input mappings, install
-flags, last focus, USB folder grants, permission prompts, and device-encrypted
-media connections are excluded.
+flags, last focus, USB folder grants, and permission prompts are excluded.
+Version 3 snapshots add Marketplace download recipes (not bundle files) and
+Navidrome servers/account credentials to version 2's encrypted Jellyfin data.
+Only current clients can read version 3; older snapshots remain importable.
+Compatibility packs are not part of download recipes.
 
 ## Roadmap
 
-- Passphrase-encrypted settings backup and restore, including sign-ins, offered
-  during onboarding and in Settings
 - Harden and validate roaming user sync, including lifecycle and recovery cases
-- Optional Marketplace sync or one-time install, excluding inputs
+- A dedicated backup/restore page in Settings and richer backup management
 - Messaging and AirDrop-style file sharing, with file transfers over WebRTC
   data channels or Orbit upload/download
 - Voice calls, then video and group video (group calls may need an SFU)

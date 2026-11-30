@@ -147,6 +147,16 @@ class Store(private val dataDir: Path) {
         }
     }
 
+    /** Explicit TV-side opt-in; pairing alone never expands user assignments. */
+    fun assignAllProfiles(deviceId: String): List<AssignedProfile>? = synchronized(lock) {
+        if (state.devices.none { it.id == deviceId }) return null
+        val ids = state.profiles.map { it.id }
+        update { s -> s.copy(devices = s.devices.map {
+            if (it.id == deviceId) it.copy(profileIds = ids) else it
+        }) }
+        assignedProfiles(deviceId)
+    }
+
     fun passphraseVerifier(deviceId: String): Pair<Boolean, PassphraseVerifier?> = synchronized(lock) {
         if (state.devices.none { it.id == deviceId }) return false to null
         true to state.passphraseVerifier

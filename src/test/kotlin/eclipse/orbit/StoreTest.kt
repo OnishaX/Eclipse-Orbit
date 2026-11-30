@@ -11,6 +11,33 @@ import java.util.Comparator
 
 class StoreTest {
     @Test
+    fun `all user restore explicitly assigns only the requesting TV and survives restart`() {
+        val directory = createTempDirectory("orbit-restore-test")
+        try {
+            val store = Store(directory)
+            val (source, _) = store.addDevice("Source", "Model")
+            val (target, _) = store.addDevice("Target", "Model")
+            val one = requireNotNull(store.createDeviceProfile(source.id, java.util.UUID.randomUUID().toString(), "One"))
+            val two = store.addProfile("Two")
+            val vault = assertIs<SaveProfileVaultResult.Saved>(
+                store.saveProfileVault(source.id, one.id, 0, "salt", "nonce", "ciphertext")).vault
+            assertEquals(emptyList(), store.assignedProfiles(target.id))
+            val expected = listOf(AssignedProfile(one, vault), AssignedProfile(two, null))
+            assertEquals(expected, store.assignAllProfiles(target.id))
+            assertEquals(expected, store.assignAllProfiles(target.id))
+            assertEquals(expected, Store(directory).assignedProfiles(target.id))
+            assertEquals(listOf(AssignedProfile(one, vault)), store.assignedProfiles(source.id))
+            assertNull(store.assignAllProfiles("missing"))
+            store.removeDevice(target.id)
+            assertNull(store.assignAllProfiles(target.id))
+        } finally {
+            Files.walk(directory).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+            }
+        }
+    }
+
+    @Test
     fun `device user creation is assigned atomically and retry safe`() {
         val directory = createTempDirectory("orbit-create-test")
         try {

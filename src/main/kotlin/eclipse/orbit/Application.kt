@@ -229,7 +229,7 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
             call.respond(buildJsonObject {
                 put("id", store.serverId)
                 put("name", config.serverName)
-                put("version", "0.1.0")
+                put("version", "0.1.2")
             })
         }
         post("/pair") {
@@ -274,6 +274,12 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
         get("/assigned-profiles") {
             val device = call.device()
             val profiles = store.assignedProfiles(device.id)
+                ?: throw HttpError(HttpStatusCode.Unauthorized, "Unknown device")
+            call.respond(AssignedProfilesBody(profiles))
+        }
+        post("/assigned-profiles/all") {
+            val device = call.device()
+            val profiles = store.assignAllProfiles(device.id)
                 ?: throw HttpError(HttpStatusCode.Unauthorized, "Unknown device")
             call.respond(AssignedProfilesBody(profiles))
         }
