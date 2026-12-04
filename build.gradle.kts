@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "eclipse"
-version = "0.1.2"
+version = "1.6"
 
 val ktorVersion = "3.6.1"
 

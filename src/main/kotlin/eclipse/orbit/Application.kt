@@ -229,7 +229,7 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
             call.respond(buildJsonObject {
                 put("id", store.serverId)
                 put("name", config.serverName)
-                put("version", "0.1.2")
+                put("version", "1.6")
             })
         }
         post("/pair") {

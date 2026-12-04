@@ -5,6 +5,15 @@ with a web dashboard for managing devices and Orbit users. Roaming user sync is
 experimental. Current Eclipse clients can restore encrypted user settings,
 media sign-ins, Home layouts and Marketplace installation recipes during onboarding.
 
+## Eclipse 1.6
+
+Orbit and Eclipse TV now share release number **1.6**. This Orbit release keeps
+the existing API and storage format; no server migration or data reset is needed.
+Update TVs from [Eclipse TV 1.6](https://github.com/OnishaX/Eclipse-TV/releases/tag/v1.6)
+and companion apps from the Eclipse Marketplace. TV 1.6 adds current-app mic search,
+Mic / Search button mapping, and keyboard navigation and appearance improvements.
+Older Orbit-compatible TVs can continue using this server.
+
 ## Run it
 
 ```sh
@@ -40,7 +49,7 @@ at port 7340.
 `ghcr.io/onishax/eclipse-orbit` in the GitHub Container Registry:
 
 - `latest`: every push to `main` (pushes that change only Markdown files are skipped)
-- `0.1.2`: a pushed `v0.1.2` tag
+- `1.6`: a pushed `v1.6` tag
 - `sha-<commit>`: every published build
 
 Pull requests build the image but don't publish it. New GHCR packages are
