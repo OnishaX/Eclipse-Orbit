@@ -33,6 +33,7 @@ import io.ktor.websocket.close
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -68,6 +69,30 @@ private fun validVault(body: ProfileVaultBody): Boolean {
 
 private fun validName(name: String): String = name.trim().also {
     if (it.length !in 1..32) throw HttpError(HttpStatusCode.BadRequest, "Use a name of 1 to 32 characters")
+}
+
+@Serializable data class IssueBody(val profileId: String? = null, val userName: String? = null, val code: String, val message: String)
+@Serializable data class IssueDoneBody(val ok: Boolean, val message: String? = null)
+@Serializable data class ResolveBody(val action: String)
+
+private val ISSUE_CODE = Regex("[a-z0-9-]{1,40}")
+private val UUID_SHAPE = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+private val RESOLUTION_ACTIONS = setOf("use-this-tv", "use-orbit")
+
+internal fun validIssueCode(code: String): String = code.also {
+    if (!ISSUE_CODE.matches(it)) throw HttpError(HttpStatusCode.BadRequest, "Invalid issue code")
+}
+
+internal fun validIssueMessage(message: String): String = message.trim().also {
+    if (it.length !in 1..300) throw HttpError(HttpStatusCode.BadRequest, "Use a message of 1 to 300 characters")
+}
+
+internal fun validIssueUserName(name: String?): String? = name?.trim().also {
+    if (it != null && it.length !in 1..60) throw HttpError(HttpStatusCode.BadRequest, "Use a user name of 1 to 60 characters")
+}
+
+internal fun validIssueProfileId(id: String?): String? = id.also {
+    if (it != null && (it.length > 64 || !UUID_SHAPE.matches(it))) throw HttpError(HttpStatusCode.BadRequest, "Invalid user ID")
 }
 
 private const val SESSION_COOKIE = "orbit_session"
@@ -141,6 +166,25 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
         put("profileIds", JsonArray(d.profileIds.map(::JsonPrimitive)))
     }
 
+    fun issueJson(i: SyncIssue) = buildJsonObject {
+        val device = store.devices().firstOrNull { it.id == i.deviceId }
+        put("id", i.id)
+        put("deviceId", i.deviceId)
+        put("deviceName", device?.name ?: "")
+        put("profileId", i.profileId)
+        put("profileName", i.profileId?.let { id -> store.profiles().firstOrNull { it.id == id }?.name })
+        put("userName", i.userName)
+        put("code", i.code)
+        put("message", i.message)
+        put("firstSeen", i.firstSeen)
+        put("lastSeen", i.lastSeen)
+        put("status", i.status)
+        put("resolution", i.resolution?.let {
+            buildJsonObject { put("action", it.action); put("requestedAt", it.requestedAt) }
+        } ?: JsonNull)
+        put("deviceOnline", signals.isOnline(i.deviceId))
+    }
+
     fun Route.adminApi() = route("/api/admin") {
         get("/status") {
             val signedIn = runCatching { call.admin() }.isSuccess
@@ -178,6 +222,40 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
             signals.disconnect(id)
             store.removeDevice(id)
             call.respond(mapOf("ok" to true))
+        }
+        get("/issues") {
+            call.admin()
+            call.respond(store.issues().sortedByDescending { it.lastSeen }.map(::issueJson))
+        }
+        post("/issues/clear-dismissed") {
+            call.admin()
+            call.respond(buildJsonObject { put("ok", true); put("removed", store.clearDismissedIssues()) })
+        }
+        post("/issues/{id}/dismiss") {
+            call.admin()
+            if (!store.dismissIssue(call.parameters["id"]!!)) throw HttpError(HttpStatusCode.NotFound, "Issue not found")
+            call.respond(mapOf("ok" to true))
+        }
+        post("/issues/{id}/reopen") {
+            call.admin()
+            if (!store.reopenIssue(call.parameters["id"]!!)) throw HttpError(HttpStatusCode.NotFound, "Issue not found")
+            call.respond(mapOf("ok" to true))
+        }
+        delete("/issues/{id}") {
+            call.admin()
+            if (!store.removeIssue(call.parameters["id"]!!)) throw HttpError(HttpStatusCode.NotFound, "Issue not found")
+            call.respond(mapOf("ok" to true))
+        }
+        post("/issues/{id}/resolve") {
+            call.admin()
+            val action = call.receive<ResolveBody>().action
+            if (action !in RESOLUTION_ACTIONS) throw HttpError(HttpStatusCode.BadRequest, "Unknown action")
+            when (store.requestResolution(call.parameters["id"]!!, action)) {
+                ResolveIssueResult.Requested -> call.respond(mapOf("ok" to true))
+                ResolveIssueResult.NotFound -> throw HttpError(HttpStatusCode.NotFound, "Issue not found")
+                ResolveIssueResult.NotResolvable ->
+                    throw HttpError(HttpStatusCode.BadRequest, "This problem can't be resolved from here")
+            }
         }
         put("/devices/{id}/profiles") {
             call.admin()
@@ -229,7 +307,7 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
             call.respond(buildJsonObject {
                 put("id", store.serverId)
                 put("name", config.serverName)
-                put("version", "1.6.1")
+                put("version", "1.6.2")
             })
         }
         post("/pair") {
@@ -340,6 +418,42 @@ fun Application.orbit(config: OrbitConfig, store: Store) {
             val device = call.device()
             val backup = store.loadBackup(device.id) ?: throw HttpError(HttpStatusCode.NotFound, "No backup")
             call.respond(backup)
+        }
+        put("/issues") {
+            val device = call.device()
+            val body = call.receive<IssueBody>()
+            val id = store.reportIssue(device.id, validIssueProfileId(body.profileId), validIssueUserName(body.userName),
+                validIssueCode(body.code), validIssueMessage(body.message))
+                ?: throw HttpError(HttpStatusCode.Unauthorized, "Unknown device")
+            call.respond(mapOf("id" to id))
+        }
+        delete("/issues") {
+            val device = call.device()
+            val profileId = call.request.queryParameters["profileId"]?.let { validIssueProfileId(it) }
+            val code = call.request.queryParameters["code"]?.let(::validIssueCode)
+            if (profileId == null && code == null && call.request.queryParameters["all"] != "true") {
+                throw HttpError(HttpStatusCode.BadRequest, "Give profileId or code, or all=true")
+            }
+            call.respond(mapOf("removed" to store.clearIssues(device.id, profileId, code)))
+        }
+        get("/issues/resolutions") {
+            val device = call.device()
+            call.respond(store.pendingResolutions(device.id).map {
+                buildJsonObject {
+                    put("issueId", it.id)
+                    put("profileId", it.profileId)
+                    put("action", it.resolution!!.action)
+                }
+            })
+        }
+        post("/issues/{issueId}/done") {
+            val device = call.device()
+            val body = call.receive<IssueDoneBody>()
+            val message = body.message?.let(::validIssueMessage)
+            if (!store.finishIssue(device.id, call.parameters["issueId"]!!, body.ok, message)) {
+                throw HttpError(HttpStatusCode.NotFound, "Issue not found")
+            }
+            call.respond(mapOf("ok" to true))
         }
         webSocket("/signal") {
             val device = runCatching { call.device() }.getOrNull()

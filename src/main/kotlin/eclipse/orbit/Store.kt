@@ -59,6 +59,33 @@ data class Device(
 )
 
 @Serializable
+data class IssueResolution(val action: String, val requestedAt: Long)
+
+/** A short, content-free sync problem reported by a TV. Never carries profile settings. */
+@Serializable
+data class SyncIssue(
+    val id: String,
+    val deviceId: String,
+    val profileId: String? = null,
+    val userName: String? = null,
+    val code: String,
+    val message: String,
+    val firstSeen: Long,
+    val lastSeen: Long,
+    val status: String = "open",
+    val resolution: IssueResolution? = null,
+)
+
+sealed interface ResolveIssueResult {
+    data object Requested : ResolveIssueResult
+    data object NotFound : ResolveIssueResult
+    data object NotResolvable : ResolveIssueResult
+}
+
+val RESOLVABLE_ISSUE_CODES = setOf("conflict", "needs-setup")
+const val MAX_ISSUES_PER_DEVICE = 200
+
+@Serializable
 data class State(
     val serverId: String = UUID.randomUUID().toString(),
     val admins: List<Admin> = emptyList(),
@@ -66,6 +93,7 @@ data class State(
     val devices: List<Device> = emptyList(),
     val profileVaults: List<ProfileVault> = emptyList(),
     val passphraseVerifier: PassphraseVerifier? = null,
+    val issues: List<SyncIssue> = emptyList(),
 )
 
 /** JSON-file persistence under the data volume. All mutations are serialised through [lock]. */
@@ -87,6 +115,7 @@ class Store(private val dataDir: Path) {
 
     fun devices(): List<Device> = state.devices
     fun profiles(): List<Profile> = state.profiles
+    fun issues(): List<SyncIssue> = state.issues
 
     fun bootstrapAdmin(username: String, password: String?) = synchronized(lock) {
         if (state.admins.none { it.username == username } && password != null) {
@@ -205,8 +234,90 @@ class Store(private val dataDir: Path) {
     }
 
     fun removeDevice(id: String) = synchronized(lock) {
-        update { s -> s.copy(devices = s.devices.filterNot { it.id == id }) }
+        update { s -> s.copy(devices = s.devices.filterNot { it.id == id },
+            issues = s.issues.filterNot { it.deviceId == id }) }
         Files.deleteIfExists(backupsDir.resolve("$id.json"))
+    }
+
+    /** Upserts by (device, profile, code); returns the issue id, or null for an unknown device. */
+    fun reportIssue(deviceId: String, profileId: String?, userName: String?, code: String, message: String): String? =
+        synchronized(lock) {
+            if (state.devices.none { it.id == deviceId }) return null
+            val now = System.currentTimeMillis()
+            val existing = state.issues.firstOrNull { it.deviceId == deviceId && it.profileId == profileId && it.code == code }
+            if (existing != null) {
+                update { s -> s.copy(issues = s.issues.map {
+                    if (it.id == existing.id) it.copy(message = message, userName = userName, lastSeen = now) else it
+                }) }
+                return existing.id
+            }
+            val issue = SyncIssue(UUID.randomUUID().toString(), deviceId, profileId, userName, code, message, now, now)
+            update { s ->
+                var issues = s.issues + issue
+                while (issues.count { it.deviceId == deviceId } > MAX_ISSUES_PER_DEVICE) {
+                    val own = issues.filter { it.deviceId == deviceId && it.id != issue.id }
+                    val drop = own.filter { it.status == "dismissed" }.minByOrNull { it.lastSeen }
+                        ?: own.minByOrNull { it.lastSeen } ?: break
+                    issues = issues.filterNot { it.id == drop.id }
+                }
+                s.copy(issues = issues)
+            }
+            issue.id
+        }
+
+    /** Removes the device's issues matching every given filter; returns how many were removed. */
+    fun clearIssues(deviceId: String, profileId: String?, code: String?): Int = synchronized(lock) {
+        val matches = state.issues.filter {
+            it.deviceId == deviceId && (profileId == null || it.profileId == profileId) && (code == null || it.code == code)
+        }
+        if (matches.isNotEmpty()) update { s -> s.copy(issues = s.issues - matches.toSet()) }
+        matches.size
+    }
+
+    fun pendingResolutions(deviceId: String): List<SyncIssue> =
+        state.issues.filter { it.deviceId == deviceId && it.resolution != null }
+
+    /** ok removes the issue; otherwise the resolution is cleared and [message] (if any) replaces the text. */
+    fun finishIssue(deviceId: String, issueId: String, ok: Boolean, message: String?): Boolean = synchronized(lock) {
+        if (state.issues.none { it.id == issueId && it.deviceId == deviceId }) return false
+        update { s ->
+            if (ok) s.copy(issues = s.issues.filterNot { it.id == issueId })
+            else s.copy(issues = s.issues.map {
+                if (it.id == issueId) it.copy(resolution = null, message = message ?: it.message) else it
+            })
+        }
+        true
+    }
+
+    fun dismissIssue(id: String): Boolean = changeIssue(id) { it.copy(status = "dismissed", resolution = null) }
+
+    fun reopenIssue(id: String): Boolean = changeIssue(id) { it.copy(status = "open") }
+
+    fun removeIssue(id: String): Boolean = synchronized(lock) {
+        if (state.issues.none { it.id == id }) return false
+        update { s -> s.copy(issues = s.issues.filterNot { it.id == id }) }
+        true
+    }
+
+    fun clearDismissedIssues(): Int = synchronized(lock) {
+        val count = state.issues.count { it.status == "dismissed" }
+        if (count > 0) update { s -> s.copy(issues = s.issues.filterNot { it.status == "dismissed" }) }
+        count
+    }
+
+    fun requestResolution(id: String, action: String): ResolveIssueResult = synchronized(lock) {
+        val issue = state.issues.firstOrNull { it.id == id } ?: return ResolveIssueResult.NotFound
+        if (issue.code !in RESOLVABLE_ISSUE_CODES ||
+            issue.status != "open" || state.devices.none { it.id == issue.deviceId }) return ResolveIssueResult.NotResolvable
+        val resolution = IssueResolution(action, System.currentTimeMillis())
+        update { s -> s.copy(issues = s.issues.map { if (it.id == id) it.copy(resolution = resolution) else it }) }
+        ResolveIssueResult.Requested
+    }
+
+    private fun changeIssue(id: String, transform: (SyncIssue) -> SyncIssue): Boolean = synchronized(lock) {
+        if (state.issues.none { it.id == id }) return false
+        update { s -> s.copy(issues = s.issues.map { if (it.id == id) transform(it) else it }) }
+        true
     }
 
     fun deviceForToken(token: String): Device? {

@@ -5,7 +5,12 @@ with a web dashboard for managing devices and Orbit users. Roaming user sync is
 experimental. Current Eclipse clients can restore encrypted user settings,
 media sign-ins, Home layouts and Marketplace installation recipes during onboarding.
 
-## Eclipse 1.6.1
+## Eclipse 1.6.2
+
+Orbit 1.6.2 adds **Sync issues** to the dashboard: TVs on Eclipse TV 1.6.3 or later report user
+sync problems (such as a user changed on two TVs) and you can dismiss them or choose which TV's
+settings to keep. It needs no server migration; update the TVs too. Input appearance now syncs
+only between inputs with the same title, so differing inputs no longer cause mismatches.
 
 Orbit 1.6.1 relays "Download to..." requests between paired TVs: the Music, Movies and
 Shows options modal in Eclipse TV 1.6.3 can ask another online TV to download an item from
@@ -56,7 +61,7 @@ at port 7340.
 `ghcr.io/onishax/eclipse-orbit` in the GitHub Container Registry:
 
 - `latest`: every push to `main` (pushes that change only Markdown files are skipped)
-- `1.6.1`: a pushed `v1.6.1` tag
+- `1.6.2`: a pushed `v1.6.2` tag
 - `sha-<commit>`: every published build
 
 Pull requests build the image but don't publish it. New GHCR packages are
@@ -175,6 +180,32 @@ Version 3 snapshots add Marketplace download recipes (not bundle files) and
 Navidrome servers/account credentials to version 2's encrypted Jellyfin data.
 Only current clients can read version 3; older snapshots remain importable.
 Compatibility packs are not part of download recipes.
+
+## Sync issues
+
+TVs can report sync problems (for example "this user's settings changed on two
+TVs" or "passphrase not set") so the admin can see and resolve them in the
+dashboard's **Sync issues** section. Profile vaults stay end-to-end encrypted;
+issues carry only short messages, and are stored in `state.json`.
+
+Device API (`Authorization: Bearer <token>`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `PUT /api/v1/issues` | Report `{profileId, userName, code, message}` (`profileId`/`userName` may be `null`; `profileId` is a UUID, `userName` 1–60 characters, `code` matches `[a-z0-9-]{1,40}`, `message` 1–300 characters). Upserts by device, `profileId` and `code`, and returns `{id}`. A dismissed issue stays dismissed and a pending resolution is kept. Each device keeps at most 200 issues (oldest dismissed, then oldest, are dropped). |
+| `DELETE /api/v1/issues?profileId=&code=` | The problem is gone: removes this device's matching issues and returns `{removed}`. Give `profileId` and/or `code`, or `all=true` to clear every issue of the device. |
+| `GET /api/v1/issues/resolutions` | `[{issueId, profileId, action}]` for this device's issues with an admin-requested resolution (`use-this-tv` or `use-orbit`). Poll it on each sync cycle. |
+| `POST /api/v1/issues/{issueId}/done` | `{ok, message}` after applying a resolution. `ok: true` removes the issue; `ok: false` clears the resolution, keeps the issue open and replaces its message with `message` if given. 404 for unknown issues or issues of other devices. |
+
+Admin API (dashboard session): `GET /api/admin/issues` (newest first, with device
+and user names, `status` of `open` or `dismissed`, `resolution` and `deviceOnline`),
+`POST /api/admin/issues/{id}/dismiss` (also cancels a pending resolution),
+`POST /api/admin/issues/{id}/reopen`, `DELETE /api/admin/issues/{id}`,
+`POST /api/admin/issues/clear-dismissed` and
+`POST /api/admin/issues/{id}/resolve` with `{"action": "use-this-tv" | "use-orbit"}`.
+Only open `conflict` and `needs-setup` issues of existing devices can be resolved
+(400 otherwise); the TV applies the request on its next sync cycle. Removing a
+device deletes its issues; removing a user keeps them.
 
 ## Roadmap
 

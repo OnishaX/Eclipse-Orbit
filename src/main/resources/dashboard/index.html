@@ -35,6 +35,23 @@
   dialog::backdrop { background:#000a; }
   .assignment { display:flex; align-items:center; gap:10px; padding:8px 0; }
   .assignment input { width:auto; margin:0; }
+  .section-head { display:flex; align-items:center; gap:10px; margin:28px 0 10px; }
+  .section-head h2 { margin:0; flex:1; }
+  .badge { display:inline-block; min-width:20px; padding:1px 8px; border-radius:999px; background:var(--accent); color:#1b1200; font:700 12px system-ui; text-align:center; letter-spacing:0; text-transform:none; vertical-align:middle; }
+  .badge.status { background:#ffb54722; color:var(--accent); border:1px solid #ffb54755; }
+  .badge.status.dismissed { background:transparent; color:var(--dim); border-color:var(--line); }
+  .issue { flex-wrap:wrap; align-items:flex-start; }
+  .issue.dismissed .msg { color:var(--dim); }
+  .issue .dot { margin-top:7px; }
+  .issue .msg { margin:2px 0; overflow-wrap:anywhere; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button.small, summary.small { padding:7px 12px; font-size:13px; }
+  details.menu { position:relative; }
+  summary.small { list-style:none; display:inline-block; border-radius:10px; background:var(--accent); color:#1b1200; font-weight:600; cursor:pointer; user-select:none; }
+  summary.small::-webkit-details-marker { display:none; }
+  .menu-items { position:absolute; right:0; z-index:5; margin-top:6px; width:min(300px, 80vw); padding:8px; display:flex; flex-direction:column; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; box-shadow:0 8px 24px #000a; }
+  .menu-items button { text-align:left; }
+  button:focus-visible, summary:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -64,6 +81,14 @@
     <p class="sub">After assigning users, add them in Settings › Connections › Eclipse Orbit, or link a TV user in their Connections settings. User sync is experimental.</p>
     <div class="card" id="devices"></div>
 
+    <div class="section-head">
+      <h2 id="issues-heading">Sync issues <span class="badge" id="issues-count" hidden></span></h2>
+      <button class="ghost small" id="issues-clear" hidden>Clear dismissed</button>
+    </div>
+    <p class="sub">Problems reported by your TVs while syncing users. Orbit never sees settings content, only short messages.</p>
+    <div class="card" id="issues" role="region" aria-labelledby="issues-heading"></div>
+    <p class="error" id="issues-error" role="alert"></p>
+
     <h2>Users</h2>
     <div class="card">
       <div id="profiles"></div>
@@ -90,6 +115,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt
 const pairCode = (location.pathname.match(/^\/pair\/([A-Za-z0-9]+)/) || [])[1];
 let needsSetup = false;
 let currentDevices = [], currentProfiles = [], assigningDevice = null;
+let openResolveMenu = null, issuesHtml = null;
 
 async function api(path, options = {}) {
   const res = await fetch("/api/admin" + path, {
@@ -130,7 +156,7 @@ async function boot() {
 }
 
 async function refresh() {
-  const [devices, profiles] = await Promise.all([api("/devices"), api("/profiles")]);
+  const [devices, profiles, issues] = await Promise.all([api("/devices"), api("/profiles"), api("/issues")]);
   currentDevices = devices;
   currentProfiles = profiles;
   $("devices").innerHTML = devices.length ? devices.map((d) => `
@@ -145,6 +171,63 @@ async function refresh() {
       <div class="grow">${esc(p.name)}</div>
       <button class="danger" data-remove-profile="${esc(p.id)}">Remove</button>
     </div>`).join("") : `<div class="empty">No users yet.</div>`;
+  renderIssues(issues);
+}
+
+function renderIssues(issues) {
+  const open = issues.filter((i) => i.status === "open").length;
+  const dismissed = issues.length - open;
+  $("issues-count").hidden = !open;
+  $("issues-count").textContent = open;
+  $("issues-count").setAttribute("aria-label", open + " open");
+  $("issues-clear").hidden = !dismissed;
+  $("issues-clear").textContent = `Clear dismissed (${dismissed})`;
+  const html = issues.length ? issues.map((i) => {
+    const device = i.deviceName || "this TV";
+    const resolvable = i.status === "open" && (i.code === "conflict" || i.code === "needs-setup") && currentDevices.some((d) => d.id === i.deviceId);
+    const who = [i.userName || i.profileName].filter(Boolean).map((n) => " · " + esc(n)).join("");
+    const pending = i.resolution
+      ? `<div class="sub">Waiting for ${esc(device)} to apply…</div>` : "";
+    const actions = i.resolution
+      ? `<button class="ghost small" data-issue="${esc(i.id)}" data-issue-action="cancel">Cancel</button>`
+      : (resolvable ? `<details class="menu" data-issue-menu="${esc(i.id)}" ${openResolveMenu === i.id ? "open" : ""}>
+          <summary class="small">Resolve</summary>
+          <div class="menu-items">
+            <button class="ghost small" data-issue="${esc(i.id)}" data-issue-action="use-this-tv">Keep ${esc(device)}'s settings (overwrite the other TVs)</button>
+            <button class="ghost small" data-issue="${esc(i.id)}" data-issue-action="use-orbit">Use Orbit's saved settings on ${esc(device)}</button>
+          </div></details>` : "")
+        + (i.status === "open"
+          ? `<button class="ghost small" data-issue="${esc(i.id)}" data-issue-action="dismiss">Dismiss</button>`
+          : `<button class="ghost small" data-issue="${esc(i.id)}" data-issue-action="reopen">Reopen</button>`);
+    return `
+    <div class="row issue ${i.status === "dismissed" ? "dismissed" : ""}">
+      <span class="dot ${i.deviceOnline ? "on" : ""}" role="img" aria-label="${i.deviceOnline ? "Online" : "Offline"}" title="${i.deviceOnline ? "Online" : "Offline"}"></span>
+      <div class="grow">
+        <div><span class="badge status ${esc(i.status)}">${i.status === "open" ? "Open" : "Dismissed"}</span> ${esc(device)}${who}</div>
+        <div class="msg">${esc(i.message)}</div>
+        <div class="sub">last seen ${ago(i.lastSeen)}</div>
+        ${pending}
+      </div>
+      <div class="actions">${actions}
+        <button class="danger small" data-issue="${esc(i.id)}" data-issue-action="delete" aria-label="Delete this issue">Delete</button></div>
+    </div>`;
+  }).join("") : `<div class="empty">No sync problems</div>`;
+  if (html !== issuesHtml) { issuesHtml = html; $("issues").innerHTML = html; }
+}
+
+async function issueAction(id, action) {
+  $("issues-error").textContent = "";
+  const base = "/issues/" + encodeURIComponent(id);
+  try {
+    if (action === "dismiss" || action === "reopen") await api(`${base}/${action}`, { method: "POST" });
+    else if (action === "cancel") { await api(base + "/dismiss", { method: "POST" }); await api(base + "/reopen", { method: "POST" }); }
+    else if (action === "delete") await api(base, { method: "DELETE" });
+    else await api(base + "/resolve", { method: "POST", body: { action } });
+    openResolveMenu = null;
+  } catch (err) {
+    $("issues-error").textContent = err.message;
+  }
+  refresh();
 }
 
 async function loadPairing() {
@@ -215,7 +298,20 @@ $("assign-form").onsubmit = async (e) => {
   }
 };
 
+document.addEventListener("toggle", (e) => {
+  const id = e.target.dataset && e.target.dataset.issueMenu;
+  if (id) openResolveMenu = e.target.open ? id : (openResolveMenu === id ? null : openResolveMenu);
+}, true);
+
+$("issues-clear").onclick = async () => {
+  $("issues-error").textContent = "";
+  try { await api("/issues/clear-dismissed", { method: "POST" }); } catch (err) { $("issues-error").textContent = err.message; }
+  refresh();
+};
+
 document.addEventListener("click", async (e) => {
+  const issueButton = e.target.closest && e.target.closest("[data-issue-action]");
+  if (issueButton) { issueAction(issueButton.dataset.issue, issueButton.dataset.issueAction); return; }
   const device = e.target.dataset.removeDevice, profile = e.target.dataset.removeProfile;
   const assign = e.target.dataset.assignDevice;
   if (assign) {
