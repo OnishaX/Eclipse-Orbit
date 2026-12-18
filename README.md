@@ -5,6 +5,13 @@ with a web dashboard for managing devices and Orbit users. Roaming user sync is
 experimental. Current Eclipse clients can restore encrypted user settings,
 media sign-ins, Home layouts and Marketplace installation recipes during onboarding.
 
+## Eclipse 1.6.1
+
+Orbit 1.6.1 relays "Download to..." requests between paired TVs: the Music, Movies and
+Shows options modal in Eclipse TV 1.6.3 can ask another online TV to download an item from
+its own media server. Requests carry only item ids and use the existing `/signal` relay and
+`GET /api/v1/devices`, so no server migration or data reset is needed.
+
 ## Eclipse 1.6
 
 Orbit and Eclipse TV now share release number **1.6**. This Orbit release keeps
@@ -49,7 +56,7 @@ at port 7340.
 `ghcr.io/onishax/eclipse-orbit` in the GitHub Container Registry:
 
 - `latest`: every push to `main` (pushes that change only Markdown files are skipped)
-- `1.6`: a pushed `v1.6` tag
+- `1.6.1`: a pushed `v1.6.1` tag
 - `sha-<commit>`: every published build
 
 Pull requests build the image but don't publish it. New GHCR packages are

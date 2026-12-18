@@ -15,8 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Relays JSON envelopes `{ "to": deviceId, "type": "...", "payload": {...} }` between paired
- * devices, stamping `from`. Used for messaging, file-share offers and WebRTC call signalling
- * (offer/answer/ice); media itself flows peer-to-peer on the LAN.
+ * devices, stamping `from`. Used for messaging, file-share offers, WebRTC call signalling
+ * (offer/answer/ice) and Eclipse TV's `download.request` (ask another TV to download media from
+ * its own media server); media itself flows peer-to-peer on the LAN.
  */
 class SignalHub {
     private val sessions = ConcurrentHashMap<String, DefaultWebSocketServerSession>()
